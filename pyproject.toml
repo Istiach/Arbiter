@@ -1,0 +1,9 @@
+[project]
+name = "arbai"
+version = "0.1.0"
+description = "ArbAI - Watchdog assistant for Arbvantage spread trading"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

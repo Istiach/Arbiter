@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="sk">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Arbiter · Strážny pes</title>
+  <link rel="stylesheet" href="/static/styles.css?v=26" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-dot" id="statusDot"></span>
+        <span>Arbiter</span>
+        <span class="brand-sub">Strážny pes</span>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <label class="source-select-wrap">
+        <span class="meta-label">Zdroj:</span>
+        <select id="sourceSelect" class="control-select" aria-label="Zdroj dát">
+          <option value="playwright">Playwright</option>
+          <option value="mcp">MCP API</option>
+        </select>
+      </label>
+      <button id="btnMcpAuth" class="btn btn-ghost btn-sm mcp-auth-btn" type="button" title="Pripojiť alebo spravovať Arbvantage MCP">Pripojiť MCP</button>
+
+      <label class="strategy-select-wrap">
+        <span class="meta-label">Stratégia:</span>
+        <select id="strategySelect" class="control-select" aria-label="Výber stratégie">
+          <option value="perp-perp-rolling">Perp-Perp Rolling</option>
+          <option value="spot-perp-rolling">Spot-Perp Rolling</option>
+        </select>
+      </label>
+
+      <div class="refresh-meta">
+        <span class="meta-label">Ďalší check:</span>
+        <span class="countdown" id="countdown">--:--</span>
+        <span class="meta-label" id="lastUpdated">Aktualizované: --</span>
+      </div>
+
+      <button id="btnRefresh" class="btn btn-primary" type="button">Refresh teraz</button>
+
+      <div class="audio-controls">
+        <label class="toggle-label">
+          <input type="checkbox" id="audioToggle" checked />
+          <span>Zvuk</span>
+        </label>
+      </div>
+    </div>
+  </header>
+  <div id="loadingBar" class="loading-bar hidden"></div>
+
+  <div class="app-shell">
+    <aside id="accountsSidebar" class="accounts-sidebar" aria-label="Zoznam účtov">
+      <div class="sidebar-header">
+        <span class="sidebar-title">Účty</span>
+        <span id="accountsCount" class="sidebar-count">0</span>
+      </div>
+      <div id="accountsList" class="accounts-list">
+        <div class="sidebar-empty">Načítavam účty...</div>
+      </div>
+    </aside>
+
+    <main id="mainContainer" class="container">
+    <div id="warningBanner" class="warning-banner hidden"></div>
+
+    <!-- Active Pair Selector (visible only when account has 2+ compatible pairs) -->
+    <section id="pairSelectorBar" class="pair-selector-bar hidden" aria-label="Výber otvoreného páru">
+      <span class="meta-label" id="pairSelectorLabel">Aktívny pár:</span>
+      <div id="pairPills" class="pair-pills"></div>
+    </section>
+
+    <!-- Position Strip -->
+    <section class="position-strip">
+      <div class="metric-card">
+        <div class="metric-label">Balance &amp; Equity</div>
+        <div class="metric-value" id="equityValue">Balance: $--</div>
+        <div class="metric-sub" id="openPnlValue">Equity: --</div>
+      </div>
+
+      <div class="metric-card leg-long">
+        <div class="metric-label" id="longLegLabel">LONG noha</div>
+        <div class="metric-value" id="longExchange">--</div>
+        <div class="metric-sub" id="longDetails">--</div>
+      </div>
+
+      <div class="metric-card leg-short">
+        <div class="metric-label" id="shortLegLabel">SHORT noha</div>
+        <div class="metric-value" id="shortExchange">--</div>
+        <div class="metric-sub" id="shortDetails">--</div>
+      </div>
+
+      <div class="metric-card" id="fundingCard">
+        <div class="metric-label">Čistý Funding</div>
+        <div class="metric-value" id="combinedFunding8h">$-- / 8h</div>
+        <div class="metric-sub" id="combinedFunding24h">$-- / 24h</div>
+      </div>
+
+      <div class="metric-card settings-trigger-card">
+        <div class="metric-label">Parametre stratégie</div>
+        <button id="btnToggleSettings" class="btn btn-ghost btn-sm" type="button">Upraviť nastavenia</button>
+      </div>
+    </section>
+
+    <!-- Collapsible Settings Panel -->
+    <section id="settingsPanel" class="settings-panel hidden">
+      <form id="settingsForm" class="settings-grid">
+        <label>
+          <span>Maker fee (%)</span>
+          <input type="number" step="0.001" id="cfgMakerFee" />
+        </label>
+        <label>
+          <span>Taker fee (%)</span>
+          <input type="number" step="0.001" id="cfgTakerFee" />
+        </label>
+        <label>
+          <span>Slippage (bps)</span>
+          <input type="number" step="0.1" id="cfgSlippageBps" />
+        </label>
+        <label>
+          <span>Min. čistý zisk rollu ($)</span>
+          <input type="number" step="0.5" id="cfgMinProfit" />
+        </label>
+        <label>
+          <span>Limit na stranu ($)</span>
+          <input type="number" step="10000" min="1000" id="cfgMaxSideLimit" />
+        </label>
+        <label>
+          <span>Interval kontroly (min)</span>
+          <input type="number" step="1" min="1" id="cfgIntervalMin" />
+        </label>
+        <div class="settings-actions">
+          <button type="submit" class="btn btn-primary">Uložiť</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- Entry Mode Controls (visible when account has no open hedge) -->
+    <section id="entryControlsBar" class="entry-controls-bar hidden">
+      <div class="entry-coin-group">
+        <span class="meta-label">Vyber coin na otvorenie:</span>
+        <div id="coinPills" class="coin-pills"></div>
+      </div>
+      <div class="entry-right-controls">
+        <div class="entry-notional-wrap">
+          <span class="meta-label">Veľkosť / noha:</span>
+          <div class="unit-toggle" role="group" aria-label="Jednotka vstupu">
+            <button id="btnEntryUnitUsd" type="button" class="unit-btn active">$</button>
+            <button id="btnEntryUnitCoin" type="button" class="unit-btn">BTC</button>
+          </div>
+          <input type="number" id="entryNotionalInput" step="1000" min="1" />
+          <button id="btnApplyNotional" type="button" class="btn btn-ghost btn-xs">Použiť</button>
+        </div>
+        <span id="entryCapacityInfo" class="capacity-pill"></span>
+        <span id="entryStrategyHint" class="entry-strategy-hint"></span>
+      </div>
+    </section>
+
+    <!-- Open Hedge Action Bar (visible when account has an open hedge) -->
+    <section id="positionActionBar" class="entry-controls-bar hidden">
+      <div class="entry-coin-group">
+        <span class="meta-label">Filter akcií:</span>
+        <div class="filter-pills" role="group" aria-label="Filtre akcií otvorenej pozície">
+          <button id="btnFilterRoll" type="button" class="filter-pill active" aria-pressed="true">Roll<span class="filter-go-dot" aria-hidden="true"></span></button>
+          <button id="btnFilterScaleIn" type="button" class="filter-pill active" aria-pressed="true">Navýšenie<span class="filter-go-dot" aria-hidden="true"></span></button>
+          <button id="btnFilterReduce" type="button" class="filter-pill active" aria-pressed="true">Redukcia<span class="filter-go-dot" aria-hidden="true"></span></button>
+          <button id="btnFilterOpen" type="button" class="filter-pill" aria-pressed="false">Otvorenie<span class="filter-go-dot" aria-hidden="true"></span></button>
+        </div>
+        <span id="rollCapacityInfo" class="capacity-pill"></span>
+      </div>
+      <div id="scaleSizeControls" class="entry-right-controls hidden">
+        <div class="entry-notional-wrap scale-size-wrap">
+          <div class="unit-toggle" role="group" aria-label="Jednotka veľkosti">
+            <button id="btnScaleUnitCoin" type="button" class="unit-btn active">BTC</button>
+            <button id="btnScaleUnitUsd" type="button" class="unit-btn">$</button>
+          </div>
+          <div id="scaleInSizeGroup" class="scale-size-group">
+            <span class="meta-label">Pridať:</span>
+            <input type="number" id="scaleInSizeInput" step="0.1" min="0.001" />
+            <button id="btnApplyScaleInSize" type="button" class="btn btn-ghost btn-xs">Použiť</button>
+          </div>
+          <div id="reduceSizeGroup" class="scale-size-group">
+            <span class="meta-label">Znížiť:</span>
+            <input type="number" id="reduceSizeInput" step="0.1" min="0.001" />
+            <button id="btnApplyReduceSize" type="button" class="btn btn-ghost btn-xs">Použiť</button>
+            <button id="btnReduceHalf" type="button" class="btn btn-ghost btn-xs">50%</button>
+            <button id="btnReduceAll" type="button" class="btn btn-ghost btn-xs">100% (na 0)</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- HERO: TOP 3 Opportunities -->
+    <section class="hero-section">
+      <div class="section-header">
+        <div class="section-title-group">
+          <h2 id="heroTitle">Možnosti rollu</h2>
+          <span id="heroSubtitle" class="section-sub">Zoradené podľa priority (GO → WAIT) a čistého zisku po poplatkoch</span>
+        </div>
+        <div class="hero-controls">
+          <div id="historyWindowToggle" class="rank-toggle" role="group" aria-label="Okno histórie spreadu">
+            <button id="btnHist24h" type="button" class="rank-btn" data-hist-window="24h" title="Posledných 24 hodín (96 × 15m sviečok)">24h</button>
+            <button id="btnHist48h" type="button" class="rank-btn" data-hist-window="48h" title="Posledných 48 hodín (192 × 15m sviečok)">48h</button>
+            <button id="btnHist7d" type="button" class="rank-btn active" data-hist-window="7d" title="Posledných 7 dní (168 × 1h sviečok)">7d</button>
+          </div>
+          <div id="rankToggle" class="rank-toggle" role="group" aria-label="Priorita zoradenia">
+            <button id="btnRankProfit" type="button" class="rank-btn active" data-rank="profit">Zisk</button>
+            <button id="btnRankFunding" type="button" class="rank-btn" data-rank="funding">8h Funding</button>
+            <button id="btnRankFunding7d" type="button" class="rank-btn" data-rank="funding_7d">7d Funding</button>
+          </div>
+        </div>
+      </div>
+      <div id="topOpportunitiesGrid" class="top-grid">
+        <div class="empty-state">Načítavam príležitosti...</div>
+      </div>
+    </section>
+
+    <!-- Bottom: 8-Exchange Table -->
+    <section class="table-section">
+      <div class="section-header">
+        <div class="section-title-group">
+          <h2 id="scannerTitle">Prehľad všetkých búrz (Perp Scanner)</h2>
+          <span class="section-sub">Klikni na hlavičku stĺpca pre zoradenie · Funding prepočítaný na 8h ekvivalent</span>
+        </div>
+        <div id="scannerFamilyPills" class="filter-pills" role="group" aria-label="Filter typov kontraktov">
+          <button id="btnScanSpot" type="button" class="filter-pill active" aria-pressed="true"><span class="family-badge family-spot">S</span>Spot</button>
+          <button id="btnScanLinear" type="button" class="filter-pill active" aria-pressed="true"><span class="family-badge family-linear">L</span>Linear</button>
+          <button id="btnScanInverse" type="button" class="filter-pill active" aria-pressed="true"><span class="family-badge family-inverse">I</span>Inverse</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table id="marketTable">
+          <thead>
+            <tr>
+              <th class="col-check" title="Zakliknuté burzy sa zobrazujú na kartách">Karty</th>
+              <th data-sort="exchange">Burza</th>
+              <th data-sort="symbol">Kontrakt</th>
+              <th data-sort="bid" class="num">Bid ($)</th>
+              <th data-sort="ask" class="num">Ask ($)</th>
+              <th data-sort="funding_rate_8h" class="num">Funding (8h)</th>
+              <th data-sort="funding_7d_avg_8h" class="num">7d Avg (8h)</th>
+              <th data-sort="funding_interval_hours" class="num">Interval</th>
+              <th data-sort="countdown_sec" class="num">Countdown</th>
+            </tr>
+          </thead>
+          <tbody id="marketTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js?v=57"></script>
+</body>
+</html>
