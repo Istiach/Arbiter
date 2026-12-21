@@ -450,3 +450,108 @@ def test_roll_mode_populates_open_opportunities_respecting_remaining_capacity() 
     assert len(rep_over.all_entry_opportunities) > 0
     assert all(o.exceeds_capacity is True for o in rep_over.all_entry_opportunities)
     assert all(o.signal == "WAIT" for o in rep_over.all_entry_opportunities)
+
+
+def test_multi_leg_roll_excludes_opposite_side_open_contract_but_allows_consolidation() -> None:
+    """Acc 19 shape: Bitget Long 2 + Bybit Long 2 + KuCoin Short 4.
+
+    Must NOT propose ROLL SHORT: KuCoin -> Bybit (would close Bybit Long),
+    MUST still allow ROLL LONG: Bitget -> Bybit (same-side consolidation),
+    and allow rolling either leg to OKX.
+    """
+    bitget_long = PositionLeg(
+        exchange="Bitget", symbol="BTC/USDT:USDT", quote_currency="USDT",
+        contract_family="linear", side="long", quantity=2.0,
+        entry_price=45936.81, current_price=45916.0, bid=45915.9, ask=45916.0,
+        price_source="live_book", funding_rate=0.0001,
+    )
+    bybit_long = PositionLeg(
+        exchange="Bybit", symbol="BTC/USDT:USDT", quote_currency="USDT",
+        contract_family="linear", side="long", quantity=2.0,
+        entry_price=45887.77, current_price=45912.5, bid=45912.5, ask=45912.6,
+        price_source="live_book", funding_rate=0.00008,
+    )
+    kucoin_short = PositionLeg(
+        exchange="KuCoin", symbol="BTC/USDT:USDT", quote_currency="USDT",
+        contract_family="linear", side="short", quantity=4.0,
+        entry_price=45969.15, current_price=45974.8, bid=45974.8, ask=45974.9,
+        price_source="live_book", funding_rate=0.00015,
+    )
+    account = TradingAccount(
+        account_id="430",
+        name="Acc 19",
+        equity=10000.0,
+        balance=10000.0,
+        open_pnl=0.0,
+        positions=[bitget_long, bybit_long, kucoin_short],
+    )
+    markets = [
+        PerpMarketQuote(
+            exchange="Bitget", symbol="BTC/USDT:USDT", base_asset="BTC",
+            quote_currency="USDT", contract_family="linear",
+            price=45916.0, bid=45915.9, ask=45916.0, price_source="live_book",
+            funding_rate=0.0001,
+        ),
+        PerpMarketQuote(
+            exchange="Bybit", symbol="BTC/USDT:USDT", base_asset="BTC",
+            quote_currency="USDT", contract_family="linear",
+            price=45912.5, bid=45912.5, ask=45912.6, price_source="live_book",
+            funding_rate=0.00008,
+        ),
+        PerpMarketQuote(
+            exchange="KuCoin", symbol="BTC/USDT:USDT", base_asset="BTC",
+            quote_currency="USDT", contract_family="linear",
+            price=45974.8, bid=45974.8, ask=45974.9, price_source="live_book",
+            funding_rate=0.00015,
+        ),
+        PerpMarketQuote(
+            exchange="OKX", symbol="BTC/USDT:USDT", base_asset="BTC",
+            quote_currency="USDT", contract_family="linear",
+            price=45950.0, bid=45950.0, ask=45950.1, price_source="live_book",
+            funding_rate=0.00012,
+        ),
+    ]
+    cfg = AccountStrategyConfig(
+        account_id="430",
+        strategy="perp-perp-rolling",
+        selected_pair_id="Bitget:BTC/USDT:USDT|KuCoin:BTC/USDT:USDT",
+    )
+    rep = PerpPerpRollingStrategy().evaluate(
+        account, markets, cfg, source_mode="mcp", updated_at="t", next_refresh_at="t2"
+    )
+    roll_pairs = [(o.leg_to_roll, o.close_exchange, o.open_exchange) for o in rep.all_roll_opportunities]
+    assert ("short", "KuCoin", "Bybit") not in roll_pairs
+    assert ("short", "KuCoin", "Bitget") not in roll_pairs
+    assert ("long", "Bitget", "Bybit") in roll_pairs
+    assert ("long", "Bitget", "OKX") in roll_pairs
+    assert ("short", "KuCoin", "OKX") in roll_pairs
+
+
+def test_spot_perp_with_non_spot_long_sets_long_is_spot_false_on_actions() -> None:
+    lin_long = PositionLeg(
+        exchange="Bybit", symbol="BTC/USDT:USDT", quote_currency="USDT",
+        contract_family="linear", side="long", quantity=1.0,
+        entry_price=45900.0, current_price=45910.0, bid=45910.0, ask=45910.1,
+        price_source="live_book", funding_rate=0.00005,
+    )
+    lin_short = PositionLeg(
+        exchange="KuCoin", symbol="BTC/USDT:USDT", quote_currency="USDT",
+        contract_family="linear", side="short", quantity=1.0,
+        entry_price=45920.0, current_price=45930.0, bid=45930.0, ask=45930.1,
+        price_source="live_book", funding_rate=0.0001,
+    )
+    acc = TradingAccount(
+        account_id="spot-non-spot",
+        name="Spot Strategy on Linear",
+        equity=10000.0,
+        balance=10000.0,
+        open_pnl=0.0,
+        positions=[lin_long, lin_short],
+    )
+    cfg = AccountStrategyConfig(account_id="spot-non-spot", strategy="spot-perp-rolling")
+    rep = SpotPerpRollingStrategy().evaluate(
+        acc, [], cfg, source_mode="mcp", updated_at="t", next_refresh_at="t2"
+    )
+    assert rep.scale_in is not None and rep.scale_in.long_is_spot is False
+    assert rep.reduce is not None and rep.reduce.long_is_spot is False
+    assert any("nie je spot" in w for w in rep.warnings)

@@ -1,4 +1,5 @@
 (() => {
+  const DeltaRules = window.ArbaiDeltaRules;
   const ACTION_FILTERS_STORAGE_KEY = "arbai_action_filters_v1";
   const DEFAULT_ACTION_FILTERS = { roll: true, scale_in: true, reduce: true, open: false };
   const LEGACY_SCANNER_FAMILIES_KEY = "arbai_scanner_families_v1";
@@ -185,20 +186,14 @@
     };
   }
 
-  function buildEntryHistDescriptor(o) {
-    const isSpot = Boolean(o.long_is_spot);
-    const beEntry =
-      o.quantity > 0
-        ? (isSpot ? 1 : -1) *
-          ((o.maker_taker_fee_usd + o.slippage_usd) / o.quantity)
-        : null;
+  function buildHistDescriptorFromDelta(desc) {
     return buildSpreadHistDescriptor(
-      isSpot ? o.short_exchange : o.long_exchange,
-      isSpot ? o.short_symbol : o.long_symbol,
-      isSpot ? o.long_exchange : o.short_exchange,
-      isSpot ? o.long_symbol : o.short_symbol,
-      beEntry,
-      isSpot ? "higher" : "lower"
+      desc.histSell.exchange,
+      desc.histSell.symbol,
+      desc.histBuy.exchange,
+      desc.histBuy.symbol,
+      desc.targetDelta,
+      desc.direction
     );
   }
 
@@ -1807,7 +1802,9 @@
     if (isEntryMode) {
       const visibleEntries = getVisibleEntryOpportunities(report);
       for (const o of visibleEntries) {
-        histDescriptors.push(buildEntryHistDescriptor(o));
+        histDescriptors.push(
+          buildHistDescriptorFromDelta(DeltaRules.describeEntryDelta(o))
+        );
       }
       renderEntryOpportunities(visibleEntries);
       activeGoKeys = visibleEntries
@@ -1818,46 +1815,16 @@
       if (filters.roll) {
         const vr = getVisibleRollCards(report);
         for (const o of [...vr.longTop, ...vr.shortTop]) {
-          const rd = o.open_price - o.close_price;
-          const be =
-            o.quantity > 0
-              ? o.leg_to_roll === "short"
-                ? rd - o.net_profit_maker_taker_usd / o.quantity
-                : rd + o.net_profit_maker_taker_usd / o.quantity
-              : null;
           histDescriptors.push(
-            buildSpreadHistDescriptor(
-              o.open_exchange,
-              o.open_symbol,
-              o.close_exchange,
-              o.close_symbol,
-              be,
-              o.leg_to_roll === "short" ? "higher" : "lower"
-            )
+            buildHistDescriptorFromDelta(DeltaRules.describeRollDelta(o))
           );
           if (o.signal === "GO") activeGoKeys.push(`roll:${o.id}`);
         }
       }
       if (filters.scale_in && report.scale_in) {
         const a = report.scale_in;
-        const isSpotScale = Boolean(a.long_is_spot);
-        const hasOpening =
-          a.opening_spread_per_unit !== null &&
-          a.opening_spread_per_unit !== undefined;
-        const targetScale = hasOpening
-          ? isSpotScale
-            ? -a.opening_spread_per_unit
-            : a.opening_spread_per_unit
-          : null;
         histDescriptors.push(
-          buildSpreadHistDescriptor(
-            isSpotScale ? a.short_exchange : a.long_exchange,
-            isSpotScale ? a.short_symbol : a.long_symbol,
-            isSpotScale ? a.long_exchange : a.short_exchange,
-            isSpotScale ? a.long_symbol : a.short_symbol,
-            targetScale,
-            isSpotScale ? "higher" : "lower"
-          )
+          buildHistDescriptorFromDelta(DeltaRules.describeScaleInDelta(a))
         );
         if (a.signal === "GO") {
           activeGoKeys.push(`scale_in:${a.delta_qty}:${a.resulting_qty}`);
@@ -1865,22 +1832,8 @@
       }
       if (filters.reduce && report.reduce) {
         const a = report.reduce;
-        const isSpotRed = Boolean(a.long_is_spot);
-        const beRed =
-          a.delta_qty > 0
-            ? isSpotRed
-              ? a.current_spread_per_unit - a.net_usd / a.delta_qty
-              : -a.current_spread_per_unit + a.net_usd / a.delta_qty
-            : null;
         histDescriptors.push(
-          buildSpreadHistDescriptor(
-            isSpotRed ? a.long_exchange : a.short_exchange,
-            isSpotRed ? a.long_symbol : a.short_symbol,
-            isSpotRed ? a.short_exchange : a.long_exchange,
-            isSpotRed ? a.short_symbol : a.long_symbol,
-            beRed,
-            isSpotRed ? "higher" : "lower"
-          )
+          buildHistDescriptorFromDelta(DeltaRules.describeReduceDelta(a))
         );
         if (a.signal === "GO") {
           activeGoKeys.push(`reduce:${a.delta_qty}:${a.resulting_qty}`);
@@ -1888,7 +1841,9 @@
       }
       if (filters.open) {
         for (const o of getVisibleEntryOpportunities(report)) {
-          histDescriptors.push(buildEntryHistDescriptor(o));
+          histDescriptors.push(
+            buildHistDescriptorFromDelta(DeltaRules.describeEntryDelta(o))
+          );
           if (o.signal === "GO") activeGoKeys.push(`entry:${o.id}`);
         }
       }
@@ -1939,18 +1894,7 @@
       : inferContractFamily(o.long_symbol);
     const shortFamily = inferContractFamily(o.short_symbol);
     const isInverse = o.contract_family === "inverse";
-    const isSpotEntry = Boolean(o.long_is_spot);
-    const entryDeltaPerUnit = isSpotEntry
-      ? o.short_price - o.long_price
-      : o.long_price - o.short_price;
-    const entryDeltaLabel = isSpotEntry
-      ? "Aktuálna Selling delta BID − BID"
-      : "Aktuálna Buying delta BID − BID";
-    const beEntry =
-      o.quantity > 0
-        ? (isSpotEntry ? 1 : -1) *
-          ((o.maker_taker_fee_usd + o.slippage_usd) / o.quantity)
-        : null;
+    const entryDelta = DeltaRules.describeEntryDelta(o);
     const feeText =
       o.maker_taker_fee_usd > 0
         ? `-${fmtUsd(o.maker_taker_fee_usd)}`
@@ -2047,16 +1991,13 @@
     )}</span>
         </div>
         <div class="opp-spread-summary">
-          <div class="opp-kv opp-kv-wide"><span>${entryDeltaLabel}</span><span>${fmtUsd(
-      entryDeltaPerUnit,
+          <div class="opp-kv opp-kv-wide"><span>${entryDelta.label}</span><span>${fmtUsd(
+      entryDelta.liveDelta,
       true
     )}</span></div>
-          ${beDeltaRowHtml(
-            isSpotEntry ? "Roll at · or higher" : "Roll at · or lower",
-            beEntry
-          )}
+          ${beDeltaRowHtml(entryDelta.rollAtLabel, entryDelta.targetDelta)}
           ${(() => {
-            const d = buildEntryHistDescriptor(o);
+            const d = buildHistDescriptorFromDelta(entryDelta);
             return `<div class="opp-history-slot" data-hist-key="${escapeHtml(
               d.key
             )}">${getCachedSpreadHistHtml(d.key)}</div>`;
@@ -2143,85 +2084,36 @@
       action.short_contracts
     );
 
-    // Verified from Arbvantage Roll tool screenshots & MCP get_spread_status:
-    // - Spot-Perp Scale-in (Buy Spot + Sell Perp): Selling delta BID − BID = short − long (or higher)
-    // - Perp-Perp Scale-in (Buy Long + Sell Short): Buying delta BID − BID = long − short (or lower)
-    // - Spot-Perp Reduce (Sell Spot + Buy Perp): Selling delta ASK − ASK = spot − perp (or higher)
-    // - Perp-Perp Reduce (Sell Long + Buy Short): Buying delta ASK − ASK = short − long (or lower)
-    const isSpot = Boolean(action.long_is_spot);
-    const useLongMinusShort = isScaleIn !== isSpot;
-    const deltaLabel = isScaleIn
-      ? isSpot
-        ? "Aktuálna Selling delta BID − BID"
-        : "Aktuálna Buying delta BID − BID"
-      : isSpot
-      ? "Aktuálna Selling delta ASK − ASK"
-      : "Aktuálna Buying delta ASK − ASK";
-    const hasOpeningSpread =
-      action.opening_spread_per_unit !== null &&
-      action.opening_spread_per_unit !== undefined;
-    const liveDeltaValue = useLongMinusShort
-      ? action.current_spread_per_unit
-      : -action.current_spread_per_unit;
-    const spreadRow = `<div class="opp-kv opp-kv-wide"><span>${deltaLabel}</span><span>${fmtUsd(
-      liveDeltaValue,
+    const deltaDesc = isScaleIn
+      ? DeltaRules.describeScaleInDelta(action)
+      : DeltaRules.describeReduceDelta(action);
+    const spreadRow = `<div class="opp-kv opp-kv-wide"><span>${deltaDesc.label}</span><span>${fmtUsd(
+      deltaDesc.liveDelta,
       true
     )}</span></div>`;
 
     let projectedSpreadRow = "";
     if (
       isScaleIn &&
-      hasOpeningSpread &&
-      action.projected_opening_spread_per_unit !== null &&
-      action.projected_opening_spread_per_unit !== undefined
+      deltaDesc.openingDelta !== null &&
+      deltaDesc.projectedDelta !== null
     ) {
-      const openVal = isSpot
-        ? -action.opening_spread_per_unit
-        : action.opening_spread_per_unit;
-      const projVal = isSpot
-        ? -action.projected_opening_spread_per_unit
-        : action.projected_opening_spread_per_unit;
-      const avgClass = isSpot
-        ? projVal > openVal
+      const avgClass =
+        deltaDesc.projectedImproves === true
           ? "text-pos"
-          : projVal < openVal
+          : deltaDesc.projectedImproves === false
           ? "text-neg"
-          : ""
-        : projVal < openVal
-        ? "text-pos"
-        : projVal > openVal
-        ? "text-neg"
-        : "";
-      const avgLabel = isSpot
-        ? "Priemerná Selling delta po dokúpení"
-        : "Priemerná Buying delta po dokúpení";
-      projectedSpreadRow = `<div class="opp-kv opp-kv-wide"><span>${avgLabel}</span><span>${fmtUsd(
-        openVal,
+          : "";
+      projectedSpreadRow = `<div class="opp-kv opp-kv-wide"><span>${deltaDesc.avgLabel}</span><span>${fmtUsd(
+        deltaDesc.openingDelta,
         true
-      )} → <b class="${avgClass}">${fmtUsd(projVal, true)}</b></span></div>`;
+      )} → <b class="${avgClass}">${fmtUsd(
+        deltaDesc.projectedDelta,
+        true
+      )}</b></span></div>`;
     }
 
-    const beValue = isScaleIn
-      ? hasOpeningSpread
-        ? isSpot
-          ? -action.opening_spread_per_unit
-          : action.opening_spread_per_unit
-        : null
-      : action.delta_qty > 0
-      ? isSpot
-        ? action.current_spread_per_unit - action.net_usd / action.delta_qty
-        : -action.current_spread_per_unit + action.net_usd / action.delta_qty
-      : null;
-    const beRow = beDeltaRowHtml(
-      isScaleIn
-        ? isSpot
-          ? "Roll at (priemer) · or higher"
-          : "Roll at (priemer) · or lower"
-        : isSpot
-        ? "Roll at · or higher"
-        : "Roll at · or lower",
-      beValue
-    );
+    const beRow = beDeltaRowHtml(deltaDesc.rollAtLabel, deltaDesc.targetDelta);
 
     const missingRow =
       action.signal === "WAIT" && action.missing_usd_to_go > 0
@@ -2315,14 +2207,7 @@
           ${projectedSpreadRow}
           ${beRow}
           ${(() => {
-            const d = buildSpreadHistDescriptor(
-              useLongMinusShort ? action.long_exchange : action.short_exchange,
-              useLongMinusShort ? action.long_symbol : action.short_symbol,
-              useLongMinusShort ? action.short_exchange : action.long_exchange,
-              useLongMinusShort ? action.short_symbol : action.long_symbol,
-              beValue,
-              isSpot ? "higher" : "lower"
-            );
+            const d = buildHistDescriptorFromDelta(deltaDesc);
             return `<div class="opp-history-slot" data-hist-key="${escapeHtml(
               d.key
             )}">${getCachedSpreadHistHtml(d.key)}</div>`;
@@ -2418,11 +2303,7 @@
           o.quantity * o.open_price,
           o.open_contracts
         );
-    const rollDeltaPerUnit = o.open_price - o.close_price;
-    const rollDeltaLabel =
-      o.leg_to_roll === "short"
-        ? "Aktuálna Selling delta BID − BID"
-        : "Aktuálna Buying delta ASK − ASK";
+    const rollDelta = DeltaRules.describeRollDelta(o);
     const isRolling = isCardActiveRoll(
       o.close_exchange,
       o.close_symbol,
@@ -2476,30 +2357,15 @@
     )}</span>
         </div>
         <div class="opp-spread-summary">
-          <div class="opp-kv opp-kv-wide"><span>${rollDeltaLabel}</span><span>${fmtUsd(
-      rollDeltaPerUnit,
+          <div class="opp-kv opp-kv-wide"><span>${rollDelta.label}</span><span>${fmtUsd(
+      rollDelta.liveDelta,
       true
     )}</span></div>
           ${(() => {
-            const beRoll =
-              o.quantity > 0
-                ? o.leg_to_roll === "short"
-                  ? rollDeltaPerUnit - o.net_profit_maker_taker_usd / o.quantity
-                  : rollDeltaPerUnit + o.net_profit_maker_taker_usd / o.quantity
-                : null;
-            const d = buildSpreadHistDescriptor(
-              o.open_exchange,
-              o.open_symbol,
-              o.close_exchange,
-              o.close_symbol,
-              beRoll,
-              o.leg_to_roll === "short" ? "higher" : "lower"
-            );
+            const d = buildHistDescriptorFromDelta(rollDelta);
             return `${beDeltaRowHtml(
-              o.leg_to_roll === "short"
-                ? "Roll at · or higher"
-                : "Roll at · or lower",
-              beRoll
+              rollDelta.rollAtLabel,
+              rollDelta.targetDelta
             )}<div class="opp-history-slot" data-hist-key="${escapeHtml(
               d.key
             )}">${getCachedSpreadHistHtml(d.key)}</div>`;

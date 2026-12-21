@@ -101,7 +101,7 @@ class AccountStrategyConfig(BaseModel):
 class AppConfig(BaseModel):
     """Top-level persistent application configuration."""
 
-    data_source: Literal["playwright", "mcp"] = "playwright"
+    data_source: Literal["playwright", "mcp"] = "mcp"
     refresh_interval_sec: int = 300
     audio_alerts_enabled: bool = True
     accounts: dict[str, AccountStrategyConfig] = Field(default_factory=dict)
@@ -138,8 +138,6 @@ class RollOpportunity(BaseModel):
     new_interval_hours: float
     new_countdown_sec: int
     funding_improves: bool
-    break_even_periods: float | None = None
-    break_even_hours: float | None = None
     missing_usd_to_go: float = 0.0
     price_source: Literal["live_book", "mark", "candle"] = "mark"
     reason: str
@@ -207,8 +205,6 @@ class EntryOpportunity(BaseModel):
     combined_funding_8h_usd: float
     combined_funding_24h_usd: float
     funding_gap_8h: float
-    break_even_periods: float | None = None
-    break_even_hours: float | None = None
     price_source: Literal["live_book", "mark", "candle"] = "mark"
     reason: str
 

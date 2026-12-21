@@ -725,3 +725,85 @@ def test_parse_active_roll_detects_running_and_ignores_stopped() -> None:
     assert by_id["360"].active_roll.roll_id == "roll-active-1"
     assert by_id["360"].active_roll.maker_exchange == "KuCoin"
     assert by_id["360"].active_roll.hedge_exchange == "Gate.io"
+
+
+def test_oauth_concurrent_refresh_deduplicates_http_post(tmp_path: Path) -> None:
+    auth_path = tmp_path / "mcp_auth.json"
+    auth_path.write_text(
+        json.dumps(
+            {
+                "client_id": "cid-1",
+                "resource": "https://api.arbvantage.com/mcp",
+                "token_endpoint": "https://api.arbvantage.com/oauth/token",
+                "access_token": "old-tok",
+                "refresh_token": "ref-1",
+                "expires_at": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    mgr = McpOAuthManager(auth_path=auth_path)
+    refresh_calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal refresh_calls
+        if str(request.url) == "https://api.arbvantage.com/oauth/token":
+            refresh_calls += 1
+            await asyncio.sleep(0.05)
+            return httpx.Response(
+                200,
+                json={"access_token": "new-tok", "refresh_token": "ref-2", "expires_in": 3600},
+            )
+        return httpx.Response(404)
+
+    async def run() -> list[str]:
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport) as client:
+            return list(
+                await asyncio.gather(
+                    mgr.get_valid_access_token(client, force_refresh=True),
+                    mgr.get_valid_access_token(client, force_refresh=True),
+                )
+            )
+
+    tokens = asyncio.run(run())
+    assert tokens == ["new-tok", "new-tok"]
+    assert refresh_calls == 1
+
+
+def test_translate_mcp_emits_health_and_unresolved_warnings() -> None:
+    accounts_list = [
+        {"weekly_account_id": "101", "display_ordinal": 1, "trading": True, "state": "enrolled"},
+        {"weekly_account_id": "102", "display_ordinal": 2, "trading": True, "state": "enrolled"},
+    ]
+    account_details = {
+        "101": {
+            "weekly_account_id": "101",
+            "equity_usd": "10000",
+            "unrealized_pnl_usd": "0",
+            "health": "healthy",
+            "unresolved_orders": 0,
+            "unresolved_positions": 0,
+            "positions": [],
+        },
+        "102": {
+            "weekly_account_id": "102",
+            "equity_usd": "9900",
+            "unrealized_pnl_usd": "0",
+            "health": "degraded",
+            "unresolved_orders": 1,
+            "unresolved_positions": 0,
+            "positions": [],
+        },
+    }
+    _accounts, _markets, warnings = translate_mcp_to_parser_payloads(
+        accounts_list=accounts_list,
+        account_details_by_id=account_details,
+        markets_list=_sample_markets(),
+        quotes_list=_sample_quotes(),
+        funding_list=_sample_funding(),
+        now_epoch_sec=1797796000.0,
+    )
+    assert not any("#101" in w for w in warnings)
+    assert any("#102" in w and "degraded" in w for w in warnings)
+    assert any("#102" in w and "orders=1" in w for w in warnings)

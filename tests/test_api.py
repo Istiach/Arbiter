@@ -339,8 +339,13 @@ def test_api_mcp_status_and_data_source_setting(tmp_path: Path) -> None:
         assert mcp_json["mcp_url"] == "https://api.arbvantage.com/mcp"
 
         res_default = client.get("/api/status").json()
-        assert res_default["data_source"] == "playwright"
+        assert res_default["data_source"] == "mcp"
         assert res_default["mcp_auth"]["connected"] is False
+
+        res_pw = client.put("/api/settings", json={"data_source": "playwright"})
+        assert res_pw.status_code == 200
+        assert res_pw.json()["data_source"] == "playwright"
+        assert cfg_store.config.data_source == "playwright"
 
         res_update = client.put("/api/settings", json={"data_source": "mcp"})
         assert res_update.status_code == 200

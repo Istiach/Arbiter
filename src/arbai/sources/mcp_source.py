@@ -614,6 +614,25 @@ def translate_mcp_to_parser_payloads(
         )
         if active_roll is not None:
             updates["active_roll"] = active_roll
+        detail = account_details_by_id.get(acc.account_id) or {}
+        health = detail.get("health")
+        if health is not None and str(health).strip().lower() != "healthy":
+            warnings.append(
+                f"Arbvantage účet #{acc.account_id} hlási stav '{health}'."
+            )
+        try:
+            unresolved_orders = int(detail.get("unresolved_orders") or 0)
+        except (TypeError, ValueError):
+            unresolved_orders = 0
+        try:
+            unresolved_positions = int(detail.get("unresolved_positions") or 0)
+        except (TypeError, ValueError):
+            unresolved_positions = 0
+        if unresolved_orders > 0 or unresolved_positions > 0:
+            warnings.append(
+                f"Arbvantage účet #{acc.account_id} má nevybavené príkazy/pozície "
+                f"(orders={unresolved_orders}, positions={unresolved_positions})."
+            )
         if updates:
             acc = acc.model_copy(update=updates)
         enriched_accounts.append(acc)
@@ -960,30 +979,44 @@ class McpDataSource(ArbvantageDataSource):
                 account_fills_by_id: dict[str, list[dict[str, Any]]] = {}
                 account_spread_status_by_id: dict[str, dict[str, Any]] = {}
 
-                for acc in selected_accounts:
-                    acc_id = str(acc.get("weekly_account_id") or "")
-                    if not acc_id:
-                        continue
-                    detail = await self._client.call_tool(
-                        client, "get_account", {"weekly_account_id": acc_id}
-                    )
-                    account_details_by_id[acc_id] = detail
+                sem = asyncio.Semaphore(5)
+
+                async def _fetch_spread_status_safe(aid: str) -> dict[str, Any] | None:
                     try:
-                        status_body = await self._client.call_tool(
+                        body = await self._client.call_tool(
                             client,
                             "get_spread_status",
-                            {"weekly_account_id": acc_id},
+                            {"weekly_account_id": aid},
                         )
-                        if isinstance(status_body, dict):
-                            account_spread_status_by_id[acc_id] = status_body
+                        return body if isinstance(body, dict) else None
                     except (McpToolError, httpx.HTTPError):
-                        pass
-                    if needs_account_fills({"account": detail}):
-                        raw_ver = detail.get("account_version")
-                        acc_ver = int(raw_ver) if raw_ver is not None else None
-                        account_fills_by_id[acc_id] = await self._fetch_fills_cached(
-                            client, acc_id, acc_ver
+                        return None
+
+                async def _fetch_one_account(aid: str) -> None:
+                    async with sem:
+                        detail, status_body = await asyncio.gather(
+                            self._client.call_tool(
+                                client, "get_account", {"weekly_account_id": aid}
+                            ),
+                            _fetch_spread_status_safe(aid),
                         )
+                        account_details_by_id[aid] = detail
+                        if status_body is not None:
+                            account_spread_status_by_id[aid] = status_body
+                        if needs_account_fills({"account": detail}):
+                            raw_ver = detail.get("account_version")
+                            acc_ver = int(raw_ver) if raw_ver is not None else None
+                            account_fills_by_id[aid] = await self._fetch_fills_cached(
+                                client, aid, acc_ver
+                            )
+
+                acc_ids = [
+                    str(acc.get("weekly_account_id") or "")
+                    for acc in selected_accounts
+                    if acc.get("weekly_account_id")
+                ]
+                if acc_ids:
+                    await asyncio.gather(*[_fetch_one_account(aid) for aid in acc_ids])
         except McpAuthRequiredError:
             return (
                 [],

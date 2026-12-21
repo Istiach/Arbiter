@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -62,6 +63,12 @@ class McpOAuthManager:
         self.scope = scope
         self._state: dict[str, Any] = self._load()
         self._pending: dict[str, dict[str, Any]] = {}
+        self._refresh_lock: asyncio.Lock | None = None
+
+    def _get_refresh_lock(self) -> asyncio.Lock:
+        if self._refresh_lock is None:
+            self._refresh_lock = asyncio.Lock()
+        return self._refresh_lock
 
     def _load(self) -> dict[str, Any]:
         if not self.auth_path.exists():
@@ -359,52 +366,66 @@ class McpOAuthManager:
         if access_token and not force_refresh and not is_expiring:
             return str(access_token)
 
-        if not refresh_token:
-            self._state.pop("access_token", None)
-            self._state.pop("expires_at", None)
-            self._save()
-            raise McpAuthRequiredError(
-                "OAuth token vypršal a chýba refresh_token. Pripoj MCP znova."
+        token_before = access_token
+        async with self._get_refresh_lock():
+            access_token = self._state.get("access_token")
+            refresh_token = self._state.get("refresh_token")
+            expires_at = self._state.get("expires_at")
+            is_expiring = (
+                expires_at is not None
+                and (float(expires_at) - time.time()) <= _REFRESH_SKEW_SEC
             )
+            if access_token and not is_expiring and (
+                not force_refresh or access_token != token_before
+            ):
+                return str(access_token)
 
-        token_endpoint = self._state.get("token_endpoint")
-        client_id = self._state.get("client_id")
-        if not token_endpoint or not client_id:
-            raise McpAuthRequiredError("Chýbajú OAuth údaje pre obnovu tokenu.")
+            if not refresh_token:
+                self._state.pop("access_token", None)
+                self._state.pop("expires_at", None)
+                self._save()
+                raise McpAuthRequiredError(
+                    "OAuth token vypršal a chýba refresh_token. Pripoj MCP znova."
+                )
 
-        form: dict[str, str] = {
-            "grant_type": "refresh_token",
-            "refresh_token": str(refresh_token),
-            "client_id": str(client_id),
-            "resource": str(self._state.get("resource") or self.mcp_url),
-        }
-        if self._state.get("client_secret"):
-            form["client_secret"] = str(self._state["client_secret"])
+            token_endpoint = self._state.get("token_endpoint")
+            client_id = self._state.get("client_id")
+            if not token_endpoint or not client_id:
+                raise McpAuthRequiredError("Chýbajú OAuth údaje pre obnovu tokenu.")
 
-        try:
-            resp = await client.post(str(token_endpoint), data=form)
-        except httpx.HTTPError as exc:
-            raise McpAuthRequiredError(f"Obnova OAuth tokenu zlyhala: {exc}") from exc
+            form: dict[str, str] = {
+                "grant_type": "refresh_token",
+                "refresh_token": str(refresh_token),
+                "client_id": str(client_id),
+                "resource": str(self._state.get("resource") or self.mcp_url),
+            }
+            if self._state.get("client_secret"):
+                form["client_secret"] = str(self._state["client_secret"])
 
-        if resp.status_code >= 400:
-            self._state.pop("access_token", None)
-            self._state.pop("expires_at", None)
-            self._save()
-            raise McpAuthRequiredError(
-                f"OAuth prístup vypršal alebo bol zrušený (HTTP {resp.status_code})."
+            try:
+                resp = await client.post(str(token_endpoint), data=form)
+            except httpx.HTTPError as exc:
+                raise McpAuthRequiredError(f"Obnova OAuth tokenu zlyhala: {exc}") from exc
+
+            if resp.status_code >= 400:
+                self._state.pop("access_token", None)
+                self._state.pop("expires_at", None)
+                self._save()
+                raise McpAuthRequiredError(
+                    f"OAuth prístup vypršal alebo bol zrušený (HTTP {resp.status_code})."
+                )
+
+            token_data = resp.json()
+            new_access = token_data.get("access_token")
+            if not new_access:
+                raise McpAuthRequiredError("Refresh odpoveď neobsahuje access_token.")
+
+            expires_in = token_data.get("expires_in")
+            self._state["access_token"] = str(new_access)
+            if token_data.get("refresh_token"):
+                self._state["refresh_token"] = str(token_data["refresh_token"])
+            self._state["expires_at"] = (
+                time.time() + int(expires_in) if expires_in is not None else None
             )
-
-        token_data = resp.json()
-        new_access = token_data.get("access_token")
-        if not new_access:
-            raise McpAuthRequiredError("Refresh odpoveď neobsahuje access_token.")
-
-        expires_in = token_data.get("expires_in")
-        self._state["access_token"] = str(new_access)
-        if token_data.get("refresh_token"):
-            self._state["refresh_token"] = str(token_data["refresh_token"])
-        self._state["expires_at"] = (
-            time.time() + int(expires_in) if expires_in is not None else None
-        )
-        self._save()
-        return str(new_access)
+            self._save()
+            return str(new_access)

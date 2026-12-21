@@ -16,7 +16,7 @@
 ## Arbvantage Terminology (1:1)
 - Arbvantage (platform UI incl. Roll tool) and `docs/arbvantage-gitbook.md` are the source of truth for naming, signs and deltas.
 - All Arbiter UI labels must use Arbvantage naming 1:1: `Buying delta BID − BID` / `Buying delta ASK − ASK` (= Buy price − Sell price, "or lower"), `Selling delta BID − BID` / `Selling delta ASK − ASK` (= Sell price − Buy price, "or higher"), `Roll at`, `Clip`, `Hedge`, `POST`.
-- Which delta Arbvantage shows (verified from Roll tool screenshots & MCP `get_spread_status`): Perp–Perp Opening / Scale-in / Reduce (sell Long + buy back Short) / Roll LONG = `Buying delta` (Buy − Sell, `or lower`); Spot–Perp Opening / Scale-in / Reduce (sell Spot + buy back Short Perp) / Roll SHORT (buy back old Short + sell new Short) = `Selling delta` (Sell − Buy, `or higher`).
+- Which delta Arbvantage shows (verified from live Roll tool screenshots across Acc 17, 18, 20, 21; single source of truth in `src/arbai/static/delta_rules.js`): `POST` Buy (`BUY BID`) + `Hedge` Sell — Entry / Scale-in (both Perp–Perp and Spot–Perp) and Roll SHORT = `Selling delta BID − BID` (`Sell − Buy`, `or higher`); Perp–Perp Reduce and Roll LONG (`POST` Sell `SELL ASK` + `Hedge` Buy) = `Buying delta ASK − ASK` (`Buy − Sell`, `or lower`); Spot–Perp Reduce (`POST` Sell Spot `SELL ASK` + `Hedge` Buy Perp) = `Selling delta ASK − ASK` (`Sell − Buy`, `or higher`).
 - The BID/ASK side follows the POST (maker) leg: POST BUY BID → BID − BID, POST SELL ASK → ASK − ASK.
 - Profit-signed values (+ = good) must be explicitly labelled `(zisk)` so they are never confused with price-signed deltas.
 

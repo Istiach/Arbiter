@@ -449,8 +449,6 @@ def evaluate_entry_pair(
         combined_funding_8h_usd=round(combined_8h, 2),
         combined_funding_24h_usd=round(combined_24h, 2),
         funding_gap_8h=funding_gap_8h,
-        break_even_periods=None,
-        break_even_hours=None,
         price_source=opp_price_source,
         reason=reason,
     )
